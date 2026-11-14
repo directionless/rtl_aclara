@@ -1,0 +1,119 @@
+package metrics
+
+import (
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/directionless/rtl_aclara/frame"
+)
+
+// The data here is made up.
+func filled() *Registry {
+	r := New()
+	at := time.Date(2026, 1, 2, 3, 4, 5, 500e6, time.UTC)
+	r.now = func() time.Time { return at }
+
+	r.Stream(500000, -16.2, true)
+	r.Burst(Decoded)
+	r.Burst(Decoded)
+	r.Burst(Decoded)
+	r.Burst(BadCRC)
+
+	meterTime := time.Date(2026, 1, 1, 21, 0, 0, 0, time.UTC)
+	reading := frame.Frame{MTUID: 12345678, Message: frame.Reading, Port: 1, Reading: 123456, MeterTime: meterTime}
+	r.Meter(reading, at.Add(-6*time.Hour), -3.5)
+	// Six hours on: the meter says 03:00 and we hear it at 03:04:05.5.
+	reading.Reading, reading.MeterTime = 123460, meterTime.Add(6*time.Hour)
+	r.Meter(reading, at, -4)
+	// A second register on the same MTU, with no date or age, a minute later.
+	r.Meter(frame.Frame{MTUID: 12345678, Message: frame.Reading, Port: 2, Reading: 770}, at.Add(time.Minute), -4)
+	// Another MTU that sends a count of seconds instead of a date.
+	r.Meter(frame.Frame{MTUID: 87654321, Message: frame.Reading, Port: 1, Reading: 42, MeterAge: 6194 * time.Second, HasMeterAge: true}, at, -9)
+	r.Meter(frame.Frame{MTUID: 12345678, Message: frame.Short}, at.Add(2*time.Minute), -2.5)
+	return r
+}
+
+func TestWriteTo(t *testing.T) {
+	var b strings.Builder
+	if _, err := filled().WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	got := b.String()
+	for _, want := range []string{
+		"# TYPE rtl_aclara_samples_total counter\nrtl_aclara_samples_total 500000\n",
+		"rtl_aclara_noise_floor_dbfs -16.2\n",
+		"# TYPE rtl_aclara_bursts_total counter\n" +
+			`rtl_aclara_bursts_total{result="bad_crc"} 1` + "\n" +
+			`rtl_aclara_bursts_total{result="decoded"} 3` + "\n" +
+			`rtl_aclara_bursts_total{result="no_modulation"} 0` + "\n" +
+			`rtl_aclara_bursts_total{result="no_sync"} 0` + "\n",
+		"rtl_aclara_last_frame_timestamp_seconds 1.7673230455e+09\n",
+		"# TYPE aclara_mtu_reading gauge\n" +
+			`aclara_mtu_reading{mtu_id="12345678",port="1"} 123460` + "\n" +
+			`aclara_mtu_reading{mtu_id="12345678",port="2"} 770` + "\n" +
+			`aclara_mtu_reading{mtu_id="87654321",port="1"} 42` + "\n",
+		"# TYPE aclara_mtu_reading_heard_timestamp_seconds gauge\n" +
+			`aclara_mtu_reading_heard_timestamp_seconds{mtu_id="12345678",port="1"} 1.7673230455e+09` + "\n" +
+			`aclara_mtu_reading_heard_timestamp_seconds{mtu_id="12345678",port="2"} 1.7673231055e+09` + "\n" +
+			`aclara_mtu_reading_heard_timestamp_seconds{mtu_id="87654321",port="1"} 1.7673230455e+09` + "\n",
+		// The second port sent neither a date nor an age. The other MTU sent
+		// an age, so it has that but no meter time.
+		"# TYPE aclara_mtu_reading_meter_timestamp_seconds gauge\n" +
+			`aclara_mtu_reading_meter_timestamp_seconds{mtu_id="12345678",port="1"} 1.7673228e+09` + "\n" +
+			"# HELP",
+		"# TYPE aclara_mtu_reading_meter_age_seconds gauge\n" +
+			`aclara_mtu_reading_meter_age_seconds{mtu_id="12345678",port="1"} 245.5` + "\n" +
+			`aclara_mtu_reading_meter_age_seconds{mtu_id="87654321",port="1"} 6194` + "\n" +
+			"# HELP",
+		`aclara_mtu_last_seen_timestamp_seconds{mtu_id="12345678"} 1.7673231655e+09` + "\n",
+		`aclara_mtu_frames_total{mtu_id="12345678",message="reading"} 3` + "\n" +
+			`aclara_mtu_frames_total{mtu_id="12345678",message="short"} 1` + "\n",
+		// The short message came last, so the level is its level.
+		`aclara_mtu_level_dbfs{mtu_id="12345678"} -2.5` + "\n",
+		"# TYPE go_goroutines gauge\ngo_goroutines ",
+		"# TYPE process_start_time_seconds gauge\nprocess_start_time_seconds ",
+		"# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total ",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks:\n%s", want)
+		}
+	}
+	if t.Failed() {
+		t.Logf("output:\n%s", got)
+	}
+}
+
+// Before anything is heard there are no per-meter lines and no noise floor,
+// but the burst counters already exist at zero.
+func TestEmpty(t *testing.T) {
+	var b strings.Builder
+	New().WriteTo(&b)
+	got := b.String()
+	if strings.Contains(got, "aclara_mtu_") || strings.Contains(got, "rtl_aclara_noise_floor_dbfs") {
+		t.Errorf("unexpected lines:\n%s", got)
+	}
+	if !strings.Contains(got, `rtl_aclara_bursts_total{result="decoded"} 0`) {
+		t.Errorf("no zero burst counter:\n%s", got)
+	}
+}
+
+func TestServeHTTP(t *testing.T) {
+	w := httptest.NewRecorder()
+	filled().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain; version=0.0.4") {
+		t.Errorf("content type %q", ct)
+	}
+	if !strings.Contains(w.Body.String(), "aclara_mtu_reading") {
+		t.Error("no metrics in the body")
+	}
+}
+
+// A nil Registry is what the program uses when metrics are off.
+func TestNil(t *testing.T) {
+	var r *Registry
+	r.Stream(1, 0, false)
+	r.Burst(Decoded)
+	r.Meter(frame.Frame{}, time.Time{}, 0)
+}

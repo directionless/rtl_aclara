@@ -1,0 +1,15 @@
+# Real captures and logs. They hold meter IDs and readings (ours and the
+# neighbours'), so they stay out of git for now.
+/captures/
+
+# FCC filings. Public, but we don't know whether we may redistribute them.
+# See docs/fcc/README.md for where to download them.
+/docs/fcc/*.pdf
+
+# Build output
+/rtl_aclara
+
+.DS_Store
+
+# Cross-compiled binaries
+/rtl_aclara-*
