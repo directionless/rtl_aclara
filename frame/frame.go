@@ -1,8 +1,85 @@
 // Package frame turns the bits of an Aclara STAR MTU burst into a message.
 //
-// It knows nothing about radios or samples: bits in, fields out. The layout
-// is described in docs/problem-statement.md. Fields marked "inferred" there
-// are inferred here too.
+// It knows nothing about radios or samples: bits in, fields out.
+//
+// None of this comes from a specification. It was worked out from about
+// 225 messages from 67 meters. "Verified" below means it held on every
+// message with a good CRC, or was checked against a meter's label and dial.
+// "Inferred" means it fits everything seen and is explained after the
+// tables. "Unknown" means just that.
+//
+// # On the air
+//
+// A burst is about 5 ms of bare carrier, about 94 alternating bits of
+// preamble, the 16-bit sync word 1101001010110100, the message, and 28 more
+// bits of unknown purpose. Every byte of the message is sent least
+// significant bit first; this package turns each one round, and the offsets
+// below count those bytes from the first after the sync word.
+//
+// The message ends in a CRC-16: polynomial 0x1021, initial value 0xFFFF, no
+// final XOR, computed over the message's bits in the order they were sent
+// (before turning the bytes round), and sent most significant bit first.
+// Run over message and CRC together it gives zero. (Verified.)
+//
+// # Every message
+//
+//	0     0x0a, sometimes 0x2a                               unknown
+//	1     0x41 reading message, 0x21 short message           verified
+//	2     goes with the length, see below                    verified
+//	3-6   MTU ID, little-endian, as printed on the label     verified
+//
+// A reading message is 21 bytes plus byte 2 divided by 8, CRC included:
+// 23, 24, 25 or 26 bytes for byte 2 of 0x10, 0x18, 0x20 or 0x28. The short
+// message has 0x40 there and is 13 bytes.
+//
+// # Reading message (0x41), sent on the label's F1 frequency
+//
+//	7-10  the meter's date and hour, or a count of seconds   inferred
+//	11    0x3c on most meters, 0x97 on a few, 0x00 once      unknown
+//	12    0xa0 to 0xbd, changing from message to message     unknown
+//	13    bit 6: port; bits 2-3: reading bytes minus one     inferred
+//	14..  the reading, little-endian, 1 to 4 bytes           verified
+//	last 6 bytes before the CRC: eleven usage values         inferred
+//
+// Bytes 7-10, read as one big-endian number, hold six bits of year (from
+// 2000), four of month, five of day, five of hour and twelve zero bits.
+// The clock looks like UTC. A few MTUs have zeros in bytes 7-8 instead, and
+// in bytes 9-10 a little-endian count of seconds since the reading was
+// taken.
+//
+// Byte 13: an MTU with two registers sends two messages 60 s apart, the
+// second with bit 6 set. With any of bits 0, 1, 4, 5 or 7 set (seen once,
+// 0x11) the message is not a reading, and is reported as unknown.
+//
+// The usage values are four bits each, newest first, the low half of each
+// byte before the high half. The twelfth half-byte is always zero. Each
+// value is what the register counted in one hour, the newest hour ending at
+// the meter's date and hour.
+//
+// # Why the inferred fields are believed
+//
+// A meter takes a reading every six hours and sends it once, at what looks
+// like a random time in the six hours after. In all 131 pairs of
+// consecutive messages from one register, the date stepped six hours, the
+// usage list shifted six places, and the reading rose by exactly the sum of
+// the six new values. Messages were heard zero to six hours after their
+// date in 180 of 189 cases.
+//
+// The exceptions are meters whose clocks are wrong. Seven messages from
+// five meters were heard before their own date, by up to three hours; a
+// fixed error per meter explains each. So the date is the meter's opinion.
+//
+// The count of seconds was checked on two MTUs heard three times each: the
+// time heard less the count gave times six hours apart to the second.
+//
+// Meters with 0x97 in byte 11 were heard up to 16 hours after their date
+// and have usage values up to 15. What their values cover is unknown, so
+// Hours leaves them alone.
+//
+// # Short message (0x21), sent on F2 60 s after the reading message
+//
+//	7-10  e.g. 68 e6 70 00; the first byte rises by about    unknown
+//	      one per 256 s across meters
 package frame
 
 import (
@@ -71,6 +148,56 @@ type Frame struct {
 	// Flags are bytes 0, 12 and 13. Byte 13 holds the port and the reading
 	// width; the rest is unknown.
 	Flags [3]byte
+}
+
+// Hour is one hour of a register's history, worked out from a reading
+// message.
+type Hour struct {
+	End     time.Time // when the hour ended
+	Usage   int       // what the register counted during it
+	Reading uint64    // the register's count at End
+}
+
+// ReadingTime returns when the reading was taken, by the meter's account:
+// MeterTime if the message has one, and otherwise heard less MeterAge, to
+// the second. It returns false when the message gives neither, or gives
+// only an age and heard is the zero time.
+func (f Frame) ReadingTime(heard time.Time) (time.Time, bool) {
+	switch {
+	case !f.MeterTime.IsZero():
+		return f.MeterTime, true
+	case f.HasMeterAge && !heard.IsZero():
+		return heard.Add(-f.MeterAge).UTC().Truncate(time.Second), true
+	}
+	return time.Time{}, false
+}
+
+// Hours spreads a reading message over the eleven hours before the reading,
+// oldest first. end is when the reading was taken (see ReadingTime). The
+// last Hour is the reading itself; each one before it has the reading less
+// the usage counted since.
+//
+// It returns nil for anything but a reading message with 0x3c in byte 11.
+// Those are the only ones whose usage values we have checked to be hourly.
+// It stops short of eleven if the usage adds up to more than the reading,
+// as it would on a register that had just rolled over.
+func (f Frame) Hours(end time.Time) []Hour {
+	if f.Message != Reading || len(f.Bytes) < 12 || f.Bytes[11] != 0x3c {
+		return nil
+	}
+	hours := make([]Hour, 0, len(f.Usage))
+	reading := f.Reading
+	for k, u := range f.Usage {
+		hours = append(hours, Hour{End: end.Add(-time.Duration(k) * time.Hour), Usage: u, Reading: reading})
+		if uint64(u) > reading {
+			break
+		}
+		reading -= uint64(u)
+	}
+	for i, j := 0, len(hours)-1; i < j; i, j = i+1, j-1 {
+		hours[i], hours[j] = hours[j], hours[i]
+	}
+	return hours
 }
 
 // Hex returns Bytes as a hex string.

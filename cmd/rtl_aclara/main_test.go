@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/directionless/rtl_aclara/output/lineproto"
 	"github.com/directionless/rtl_aclara/output/metrics"
 )
 
@@ -175,12 +177,16 @@ func TestStreamMetrics(t *testing.T) {
 	sc.Buffer(nil, 1<<20)
 	for sc.Scan() {
 		var r struct {
-			Heard string   `json:"heard_time"`
-			Meter string   `json:"meter_time"`
-			Age   *float64 `json:"meter_age_s"`
+			Record string   `json:"record"`
+			Heard  string   `json:"heard_time"`
+			Meter  string   `json:"meter_time"`
+			Age    *float64 `json:"meter_age_s"`
 		}
 		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
 			t.Fatal(err)
+		}
+		if r.Record != "message" {
+			continue
 		}
 		heard, err := time.Parse(time.RFC3339Nano, r.Heard)
 		if err != nil {
@@ -205,6 +211,140 @@ func TestStreamMetrics(t *testing.T) {
 		dated++
 	}
 	t.Logf("%d lines with all three times, %d with the meter's own count of seconds", dated, counted)
+}
+
+// Every reading message with a reading time and 0x3c in byte 11 is followed
+// by its hours, oldest first, an hour apart, ending at the message's own
+// reading, each reading up by that hour's usage. The same points are queued
+// for pushing.
+func TestHourLines(t *testing.T) {
+	files := captures(t)
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out) // both kinds of line to one place
+	d := &decoder{fs: 250000, out: enc, hours: enc, push: lineproto.New("http://example.invalid/")}
+	for _, f := range files {
+		if err := d.file(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type line struct {
+		Record   string `json:"record"`
+		MTUID    uint32 `json:"mtu_id"`
+		Port     int    `json:"port"`
+		Message  string `json:"message"`
+		Reading  uint64 `json:"reading"`
+		Meter    string `json:"meter_time"`
+		Hex      string `json:"hex"`
+		End      string `json:"end_time"`
+		Usage    int    `json:"usage"`
+		TimeFrom string `json:"time_from"`
+	}
+	var lines []line
+	sc := bufio.NewScanner(bytes.NewReader(out.Bytes()))
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		var l line
+		if err := json.Unmarshal(sc.Bytes(), &l); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, l)
+	}
+	withHours, hours := 0, 0
+	for i := 0; i < len(lines); i++ {
+		m := lines[i]
+		if m.Record != "message" {
+			t.Fatalf("line %d: an hour without its message: %+v", i, m)
+		}
+		var hs []line
+		for i+1 < len(lines) && lines[i+1].Record == "hour" {
+			i++
+			hs = append(hs, lines[i])
+		}
+		// In a file there is no heard time, so only dated messages can
+		// have hours.
+		want := m.Message == "reading" && m.Meter != "" && m.Hex[22:24] == "3c"
+		if !want {
+			if len(hs) != 0 {
+				t.Errorf("%d hours after %+v", len(hs), m)
+			}
+			continue
+		}
+		if len(hs) != 11 {
+			t.Errorf("%d hours after %+v", len(hs), m)
+			continue
+		}
+		withHours++
+		hours += len(hs)
+		last := hs[10]
+		if last.End != m.Meter || last.Reading != m.Reading {
+			t.Errorf("newest hour %+v doesn't match message %+v", last, m)
+		}
+		for k, h := range hs {
+			if h.MTUID != m.MTUID || h.Port != m.Port || h.TimeFrom != "meter_time" {
+				t.Errorf("hour %+v under message %+v", h, m)
+			}
+			if k == 0 {
+				continue
+			}
+			a, _ := time.Parse(time.RFC3339, hs[k-1].End)
+			b, _ := time.Parse(time.RFC3339, h.End)
+			if b.Sub(a) != time.Hour || h.Reading-hs[k-1].Reading != uint64(h.Usage) {
+				t.Errorf("hours don't join up: %+v then %+v", hs[k-1], h)
+			}
+		}
+	}
+	t.Logf("%d messages with hours, %d hour lines", withHours, hours)
+
+	// The pusher holds one line per hour line.
+	var body string
+	d.push.SetTransport(roundTrip(func(r *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader(""))}, nil
+	}))
+	if err := d.push.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(body, "\n"); got != hours {
+		t.Errorf("%d points pushed, %d hour lines", got, hours)
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// -o and -hours-out are separate: each alone gives only its own kind of line.
+func TestOutputsAreSeparate(t *testing.T) {
+	files := captures(t)
+	kinds := func(d *decoder, out *bytes.Buffer) map[string]int {
+		for _, f := range files {
+			if err := d.file(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n := map[string]int{}
+		sc := bufio.NewScanner(out)
+		sc.Buffer(nil, 1<<20)
+		for sc.Scan() {
+			var l struct {
+				Record string `json:"record"`
+			}
+			json.Unmarshal(sc.Bytes(), &l)
+			n[l.Record]++
+		}
+		return n
+	}
+	var a, b bytes.Buffer
+	msgs := kinds(&decoder{fs: 250000, out: json.NewEncoder(&a)}, &a)
+	hrs := kinds(&decoder{fs: 250000, hours: json.NewEncoder(&b)}, &b)
+	t.Logf("-o alone: %v; -hours-out alone: %v", msgs, hrs)
+	if len(msgs) != 1 || msgs["message"] == 0 {
+		t.Errorf("-o alone gave %v", msgs)
+	}
+	if len(hrs) > 1 || (len(hrs) == 1 && hrs["hour"] == 0) {
+		t.Errorf("-hours-out alone gave %v", hrs)
+	}
 }
 
 // The version make sets wins; without it there is still something to print.

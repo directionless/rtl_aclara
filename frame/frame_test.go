@@ -159,6 +159,62 @@ func TestParseEightBit(t *testing.T) {
 	}
 }
 
+func TestHours(t *testing.T) {
+	f, _ := Parse(encode(readingMsg))
+	end, ok := f.ReadingTime(time.Time{})
+	if !ok || !end.Equal(f.MeterTime) {
+		t.Fatalf("reading time %v, %v", end, ok)
+	}
+	hours := f.Hours(end)
+	if len(hours) != 11 {
+		t.Fatalf("%d hours", len(hours))
+	}
+	// Usage, newest first, is 1 to 11. So the newest hour ends at the
+	// reading with the reading itself, and the oldest ended ten hours
+	// earlier, when the count was lower by 1+2+...+10.
+	last, first := hours[10], hours[0]
+	if !last.End.Equal(end) || last.Usage != 1 || last.Reading != 123456 {
+		t.Errorf("newest hour %+v", last)
+	}
+	if !first.End.Equal(end.Add(-10*time.Hour)) || first.Usage != 11 || first.Reading != 123456-55 {
+		t.Errorf("oldest hour %+v", first)
+	}
+	for i := 1; i < len(hours); i++ {
+		if hours[i].Reading-hours[i-1].Reading != uint64(hours[i].Usage) || hours[i].End.Sub(hours[i-1].End) != time.Hour {
+			t.Errorf("hours %d and %d don't join up: %+v %+v", i-1, i, hours[i-1], hours[i])
+		}
+	}
+
+	// Byte 11 other than 0x3c: we don't know what the values cover.
+	other := append([]byte{}, readingMsg...)
+	other[11] = 0x97
+	if g, _ := Parse(encode(other)); g.Message != Reading || g.Hours(end) != nil {
+		t.Errorf("hours from a 0x97 message")
+	}
+	// A reading smaller than its usage: stop before going below zero.
+	small := append([]byte{}, readingMsg...)
+	small[14], small[15], small[16] = 4, 0, 0
+	if g, _ := Parse(encode(small)); len(g.Hours(end)) != 3 || g.Hours(end)[0].Reading != 1 {
+		t.Errorf("hours on a small reading: %+v", g.Hours(end))
+	}
+}
+
+// An MTU that sends an age has a reading time only once we know when it was
+// heard.
+func TestReadingTimeFromAge(t *testing.T) {
+	f := Frame{Message: Reading, MeterAge: 6194 * time.Second, HasMeterAge: true}
+	if _, ok := f.ReadingTime(time.Time{}); ok {
+		t.Error("a reading time without a heard time")
+	}
+	heard := time.Date(2026, 8, 9, 5, 50, 8, 685e6, time.UTC)
+	if got, ok := f.ReadingTime(heard); !ok || !got.Equal(time.Date(2026, 8, 9, 4, 6, 54, 0, time.UTC)) {
+		t.Errorf("got %v, %v", got, ok)
+	}
+	if _, ok := (Frame{Message: Reading}).ReadingTime(heard); ok {
+		t.Error("a reading time from a message with neither")
+	}
+}
+
 func TestMeterTime(t *testing.T) {
 	for _, c := range []struct {
 		b    [4]byte

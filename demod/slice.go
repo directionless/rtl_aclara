@@ -4,6 +4,37 @@
 // signal power. Slice turns one burst's samples into bits. Neither knows what
 // the bits mean; that is package frame's job.
 //
+// The signal is two-level FSK: the carrier sits about 2 kHz above or below
+// its centre for a 1 or a 0, with no other coding (NRZ), at 7231.5 bits per
+// second. A burst lasts 40 to 55 ms. At the 250 kHz sample rate used here a
+// bit is about 35 samples long and the two frequencies are only 4 kHz apart
+// in a 250 kHz wide band, so the signal has to be filtered down before the
+// two can be told apart.
+//
+// Detector:
+//
+//  1. Measure the level of each half-millisecond block of samples.
+//  2. Keep the median level of the last two seconds as the noise floor.
+//  3. A burst is a run of blocks more than 1.6 times the floor, at least
+//     20 ms long. Hand it on with 1 ms either side.
+//
+// Slice, on one burst:
+//
+//  1. Find how far off the tuned frequency the burst is, from the bare
+//     carrier it begins with. Cheap sticks are tens of kHz off.
+//  2. Shift the burst so its centre is at zero, and low-pass it with two
+//     moving averages.
+//  3. Take the frequency at each sample (the change in phase from the one
+//     before), and smooth it.
+//  4. Find where the modulation starts. From the preamble, take the two
+//     frequency levels and the point midway between them.
+//  5. Find every crossing of that midpoint, ignoring wiggles that don't
+//     get a quarter of the way to either level.
+//  6. Fit a straight line through the crossings to get the bit clock: when
+//     the first bit starts and how long a bit is.
+//  7. Read the frequency at the middle of each bit: above the midpoint is
+//     a 1.
+//
 // The method is a port of reference/decode_cu8.py.
 package demod
 

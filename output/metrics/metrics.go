@@ -55,6 +55,10 @@ type Registry struct {
 	bursts    map[string]uint64
 	lastFrame time.Time
 	meters    map[uint32]*meter
+
+	pushing      bool // set by the first call to Push
+	pushed       uint64
+	pushFailures uint64
 }
 
 // New returns an empty Registry.
@@ -89,6 +93,21 @@ func (r *Registry) Burst(result string) {
 	r.bursts[result]++
 	if result == Decoded {
 		r.lastFrame = r.now()
+	}
+}
+
+// Push records one attempt to push points: how many went, and whether it
+// failed. The push metrics appear once it has been called.
+func (r *Registry) Push(sent int, failed bool) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pushing = true
+	r.pushed += uint64(sent)
+	if failed {
+		r.pushFailures++
 	}
 }
 
@@ -170,7 +189,13 @@ func (r *Registry) radio() []*family {
 	if !r.lastFrame.IsZero() {
 		last.add("", seconds(r.lastFrame))
 	}
-	return []*family{samples, noise, bursts, last}
+	pushed := &family{name: "rtl_aclara_push_points_total", kind: "counter", help: "Hourly points pushed. Each message's points include repeats of earlier ones."}
+	failures := &family{name: "rtl_aclara_push_failures_total", kind: "counter", help: "Pushes that failed. The points are kept and tried again."}
+	if r.pushing {
+		pushed.add("", float64(r.pushed))
+		failures.add("", float64(r.pushFailures))
+	}
+	return []*family{samples, noise, bursts, last, pushed, failures}
 }
 
 // meterFamilies returns the per-meter metrics.

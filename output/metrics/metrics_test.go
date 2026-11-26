@@ -32,6 +32,8 @@ func filled() *Registry {
 	// Another MTU that sends a count of seconds instead of a date.
 	r.Meter(frame.Frame{MTUID: 87654321, Message: frame.Reading, Port: 1, Reading: 42, MeterAge: 6194 * time.Second, HasMeterAge: true}, at, -9)
 	r.Meter(frame.Frame{MTUID: 12345678, Message: frame.Short}, at.Add(2*time.Minute), -2.5)
+	r.Push(22, false)
+	r.Push(0, true)
 	return r
 }
 
@@ -50,6 +52,8 @@ func TestWriteTo(t *testing.T) {
 			`rtl_aclara_bursts_total{result="no_modulation"} 0` + "\n" +
 			`rtl_aclara_bursts_total{result="no_sync"} 0` + "\n",
 		"rtl_aclara_last_frame_timestamp_seconds 1.7673230455e+09\n",
+		"# TYPE rtl_aclara_push_points_total counter\nrtl_aclara_push_points_total 22\n",
+		"# TYPE rtl_aclara_push_failures_total counter\nrtl_aclara_push_failures_total 1\n",
 		"# TYPE aclara_mtu_reading gauge\n" +
 			`aclara_mtu_reading{mtu_id="12345678",port="1"} 123460` + "\n" +
 			`aclara_mtu_reading{mtu_id="12345678",port="2"} 770` + "\n" +
@@ -91,7 +95,7 @@ func TestEmpty(t *testing.T) {
 	var b strings.Builder
 	New().WriteTo(&b)
 	got := b.String()
-	if strings.Contains(got, "aclara_mtu_") || strings.Contains(got, "rtl_aclara_noise_floor_dbfs") {
+	if strings.Contains(got, "aclara_mtu_") || strings.Contains(got, "rtl_aclara_noise_floor_dbfs") || strings.Contains(got, "rtl_aclara_push_") {
 		t.Errorf("unexpected lines:\n%s", got)
 	}
 	if !strings.Contains(got, `rtl_aclara_bursts_total{result="decoded"} 0`) {
@@ -116,4 +120,5 @@ func TestNil(t *testing.T) {
 	r.Stream(1, 0, false)
 	r.Burst(Decoded)
 	r.Meter(frame.Frame{}, time.Time{}, 0)
+	r.Push(1, false)
 }

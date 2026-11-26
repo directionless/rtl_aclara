@@ -2,8 +2,10 @@
 //
 // It reads samples from rtl_tcp, or from capture files given as arguments
 // (.cu8, as `rtl_433 -S all` writes them). What it does with the messages
-// that pass their CRC is up to the flags: -o writes one JSON line per
-// message, -metrics-addr serves Prometheus metrics.
+// that pass their CRC is up to the flags: -o writes a JSON line per
+// message, -metrics-addr serves Prometheus metrics, and each hour of every
+// meter's history goes out as a JSON line (-hours-out) or as InfluxDB line
+// protocol (-push-url).
 package main
 
 import (
@@ -23,6 +25,7 @@ import (
 
 	"github.com/directionless/rtl_aclara/demod"
 	"github.com/directionless/rtl_aclara/frame"
+	"github.com/directionless/rtl_aclara/output/lineproto"
 	"github.com/directionless/rtl_aclara/output/metrics"
 	"github.com/directionless/rtl_aclara/rtltcp"
 )
@@ -44,8 +47,10 @@ func buildVersion() string {
 	return "unknown"
 }
 
-// record is one line of JSON output. The README describes every field.
+// record is the JSON line for one message. The README describes every
+// field.
 type record struct {
+	Record      string   `json:"record"` // "message"
 	HeardTime   string   `json:"heard_time,omitempty"`
 	File        string   `json:"file,omitempty"`
 	MTUID       uint32   `json:"mtu_id"`
@@ -64,6 +69,20 @@ type record struct {
 	BurstMs     float64  `json:"burst_ms"`
 	LevelDB     float64  `json:"level_db"`
 	NoiseDB     float64  `json:"noise_db"`
+}
+
+// hourRecord is the JSON line for one hour of a register's history, worked
+// out from a reading message. Each such message gives eleven of them.
+type hourRecord struct {
+	Record    string `json:"record"` // "hour"
+	MTUID     uint32 `json:"mtu_id"`
+	Port      int    `json:"port"`
+	EndTime   string `json:"end_time"`
+	Usage     int    `json:"usage"`
+	Reading   uint64 `json:"reading"`
+	TimeFrom  string `json:"time_from"` // "meter_time" or "meter_age"
+	HeardTime string `json:"heard_time,omitempty"`
+	File      string `json:"file,omitempty"`
 }
 
 // idList is the repeatable -id flag.
@@ -86,7 +105,9 @@ type decoder struct {
 	ids     idList
 	verbose bool
 	out     *json.Encoder     // nil when there is no -o
+	hours   *json.Encoder     // nil when there is no -hours-out
 	m       *metrics.Registry // nil when metrics are off
+	push    *lineproto.Pusher // nil when there is no -push-url
 
 	bursts, frames, badCRC int
 }
@@ -128,10 +149,22 @@ func (d *decoder) burst(b demod.Burst, when time.Time, file string) {
 		return
 	}
 	d.m.Meter(f, when, dbfs(b.Level))
+	var hours []frame.Hour
+	if end, ok := f.ReadingTime(when); ok {
+		hours = f.Hours(end)
+	}
+	d.push.Add(f.MTUID, f.Port, hours)
+	d.message(b, f, when, file, car, ms)
+	d.hourLines(f, hours, when, file)
+}
+
+// message writes the JSON line for one message, if there is a -o.
+func (d *decoder) message(b demod.Burst, f frame.Frame, when time.Time, file string, car, ms float64) {
 	if d.out == nil {
 		return
 	}
 	r := record{
+		Record:    "message",
 		File:      file,
 		MTUID:     f.MTUID,
 		Message:   f.Message,
@@ -164,6 +197,38 @@ func (d *decoder) burst(b demod.Burst, when time.Time, file string) {
 	}
 	if err := d.out.Encode(r); err != nil {
 		log.Fatalf("writing output: %v", err)
+	}
+}
+
+// hourLines writes the JSON lines for one message's hours, if there is a
+// -hours-out.
+func (d *decoder) hourLines(f frame.Frame, hours []frame.Hour, when time.Time, file string) {
+	if d.hours == nil {
+		return
+	}
+	heard := ""
+	if !when.IsZero() {
+		heard = when.UTC().Format("2006-01-02T15:04:05.000Z07:00")
+	}
+	from := "meter_time"
+	if f.MeterTime.IsZero() {
+		from = "meter_age"
+	}
+	for _, h := range hours {
+		hr := hourRecord{
+			Record:    "hour",
+			MTUID:     f.MTUID,
+			Port:      f.Port,
+			EndTime:   h.End.Format(time.RFC3339),
+			Usage:     h.Usage,
+			Reading:   h.Reading,
+			TimeFrom:  from,
+			HeardTime: heard,
+			File:      file,
+		}
+		if err := d.hours.Encode(hr); err != nil {
+			log.Fatalf("writing output: %v", err)
+		}
 	}
 }
 
@@ -245,10 +310,12 @@ func main() {
 	rate := flag.Uint("rate", 250000, "sample rate in samples per second")
 	gain := flag.String("gain", "auto", "tuner gain in dB, or auto")
 	output := flag.String("o", "", "write one JSON line per message here: - or stdout for standard output, anything else is a file to append to (default: nowhere)")
+	hoursOut := flag.String("hours-out", "", "write one JSON line per hour of history here; takes the same values as -o, and may be the same place (default: nowhere)")
+	pushURL := flag.String("push-url", "", "push each hour of history as InfluxDB line protocol to this URL, for example http://127.0.0.1:8428/write for VictoriaMetrics (default: off)")
 	verbose := flag.Bool("v", false, "log every burst that didn't decode, and a status line each minute, to stderr")
 	metricsAddr := flag.String("metrics-addr", "", "serve Prometheus metrics on this address at /metrics, for example :9110 (default: off)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
-	flag.Var(ids, "id", "only output this MTU ID, as JSON and as metrics; repeat for several (default: every meter heard)")
+	flag.Var(ids, "id", "only output this MTU ID, as JSON, as metrics and in pushes; repeat for several (default: every meter heard)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "Usage:\n  rtl_aclara -freq HZ [flags]      decode from rtl_tcp\n  rtl_aclara [flags] FILE.cu8 ...  decode capture files\n\nFlags:\n")
 		flag.PrintDefaults()
@@ -267,15 +334,29 @@ func main() {
 	if w != nil {
 		d.out = json.NewEncoder(w)
 	}
+	hw, err := openOutput(*hoursOut)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if hw != nil {
+		d.hours = json.NewEncoder(hw)
+	}
+	if *pushURL != "" {
+		d.push = lineproto.New(*pushURL)
+		d.push.Logf = log.Printf
+	}
 
 	if flag.NArg() > 0 {
-		if w == nil && !*verbose {
-			log.Fatal("nothing to output: give -o (-o - prints to standard output) or -v")
+		if w == nil && hw == nil && d.push == nil && !*verbose {
+			log.Fatal("nothing to output: give -o (-o - prints to standard output), -hours-out, -push-url or -v")
 		}
 		for _, path := range flag.Args() {
 			if err := d.file(path); err != nil {
 				log.Fatal(err)
 			}
+		}
+		if err := d.push.Flush(); err != nil {
+			log.Fatalf("push: %v", err)
 		}
 		d.logf("%d files, %d bursts, %d good frames, %d bad CRCs", flag.NArg(), d.bursts, d.frames, d.badCRC)
 		return
@@ -285,8 +366,8 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if w == nil && *metricsAddr == "" && !*verbose {
-		log.Fatal("nothing to output: give -o (-o - prints to standard output), -metrics-addr or -v")
+	if w == nil && hw == nil && *metricsAddr == "" && d.push == nil && !*verbose {
+		log.Fatal("nothing to output: give -o (-o - prints to standard output), -hours-out, -metrics-addr, -push-url or -v")
 	}
 	log.Printf("rtl_aclara %s", buildVersion())
 	if *metricsAddr != "" {
@@ -299,6 +380,12 @@ func main() {
 		mux.Handle("/metrics", d.m)
 		go func() { log.Fatalf("metrics: %v", http.Serve(ln, mux)) }()
 		log.Printf("serving metrics at http://%s/metrics", ln.Addr())
+	}
+	if d.push != nil {
+		d.push.Report = d.m.Push
+		d.m.Push(0, false) // so the counters exist from the start
+		go d.push.Run(10 * time.Second)
+		log.Printf("pushing hourly points to %s", *pushURL)
 	}
 	c, err := rtltcp.Dial(*server)
 	if err != nil {
