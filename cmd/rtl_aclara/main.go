@@ -34,6 +34,17 @@ import (
 // `git describe --tags --always --dirty` says.
 var version string
 
+// description heads the usage text.
+const description = `rtl_aclara reads Aclara STAR water meters over the air with an RTL-SDR
+stick. It decodes the meters' radio transmissions, from rtl_tcp or from
+saved capture files, and gives each meter's reading, its hourly usage and
+its ID, as JSON lines, Prometheus metrics or InfluxDB line protocol. It
+only listens; it never transmits.
+
+https://github.com/directionless/rtl_aclara
+
+`
+
 // buildVersion returns the version this binary was built from: the one make
 // set, or else the one the Go toolchain works out from git by itself, which
 // says the same in another form.
@@ -317,6 +328,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Var(ids, "id", "only output this MTU ID, as JSON, as metrics and in pushes; repeat for several (default: every meter heard)")
 	flag.Usage = func() {
+		fmt.Fprint(flag.CommandLine.Output(), description)
 		fmt.Fprintf(flag.CommandLine.Output(), "Usage:\n  rtl_aclara -freq HZ [flags]      decode from rtl_tcp\n  rtl_aclara [flags] FILE.cu8 ...  decode capture files\n\nFlags:\n")
 		flag.PrintDefaults()
 	}

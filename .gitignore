@@ -13,3 +13,6 @@
 
 # Cross-compiled binaries
 /rtl_aclara-*
+
+# Release builds
+/dist/

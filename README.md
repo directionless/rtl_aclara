@@ -68,8 +68,12 @@ make
 `go build ./cmd/rtl_aclara` works too. The only difference is how the
 version reads: `make` bakes in what `git describe --tags --always --dirty`
 says, and a plain `go build` leaves it to the Go toolchain, which says the
-same in its own form. `make linux-amd64` cross-compiles a static binary for
-a Linux machine.
+same in its own form. `make dist` cross-compiles static Linux binaries
+(amd64 and arm64) into `dist/`, the same files as on the releases page.
+
+Or skip building: each [release](https://github.com/directionless/rtl_aclara/releases)
+has static binaries for Linux on amd64 and arm64, with a `SHA256SUMS` file
+and build provenance (`gh attestation verify <file> -R directionless/rtl_aclara`).
 
 Run `rtl_tcp` on the machine with the stick, then:
 
@@ -332,7 +336,8 @@ The detail lives next to the code it describes, so that it stays true:
 | Path | What |
 |---|---|
 | `cmd/rtl_aclara/` | The program: flags, wiring, output |
-| `Makefile` | `make`, `make linux-amd64`, `make test`: the Go commands, with the version baked in |
+| `Makefile` | `make`, `make test`, `make dist`, `make release-patch` (`-minor`, `-major`): the Go commands, with the version baked in |
+| `.github/workflows/release.yml` | Builds and publishes a release when `make release-*` pushes a tag |
 | `demod/` | Samples to bits: burst detection and FSK demodulation |
 | `frame/` | Bits to fields: sync word, CRC, message layout |
 | `rtltcp/` | A small `rtl_tcp` client |

@@ -1,0 +1,47 @@
+# Builds and publishes a GitHub release when a version tag is pushed.
+# Cut one with `make release-patch` (or -minor, -major).
+#
+# The release is created as a draft, all assets are uploaded, and only then is
+# it published. With immutable releases turned on for the repository, the
+# publish step is what locks the tag and assets.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write     # create the release
+      id-token: write     # sign the build provenance
+      attestations: write # store the build provenance
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+
+      - run: make test
+
+      - run: make dist VERSION=${{ github.ref_name }}
+
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: dist/rtl_aclara_*
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=""
+          case "$TAG" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$TAG" dist/* \
+            --verify-tag --draft --generate-notes --title "$TAG" $prerelease
+          gh release edit "$TAG" --draft=false
