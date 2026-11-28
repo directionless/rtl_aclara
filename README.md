@@ -1,5 +1,10 @@
 # rtl_aclara
 
+> [!NOTE]
+> This project, code and documentation alike, was generated with an LLM.
+> It has been tested only as far as the status note below says.
+> Caveat emptor: check it yourself before you rely on it.
+
 Reads Aclara STAR water meters over the air with an RTL-SDR stick.
 
 Many water utilities fit their meters with an Aclara radio unit (an "MTU",
