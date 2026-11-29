@@ -137,7 +137,7 @@ func TestStreamMetrics(t *testing.T) {
 		readers = append(readers, fh)
 	}
 	var out bytes.Buffer
-	d := &decoder{fs: 250000, out: json.NewEncoder(&out), m: metrics.New()}
+	d := &decoder{fs: 250000, out: json.NewEncoder(&out), m: metrics.New("dev", "test")}
 	if err := d.stream(io.MultiReader(readers...)); err != io.EOF {
 		t.Fatal(err)
 	}
@@ -360,10 +360,23 @@ func TestBuildVersion(t *testing.T) {
 	}
 }
 
+// Likewise the revision: make's wins, and it is never empty.
+func TestBuildRevision(t *testing.T) {
+	defer func(v string) { revision = v }(revision)
+	revision = "3f2c9a1"
+	if got := buildRevision(); got != revision {
+		t.Errorf("got %q", got)
+	}
+	revision = ""
+	if got := buildRevision(); got == "" {
+		t.Error("empty revision")
+	}
+}
+
 // Without -o nothing is written, but the metrics still count.
 func TestNoOutput(t *testing.T) {
 	files := captures(t)
-	d := &decoder{fs: 250000, m: metrics.New()}
+	d := &decoder{fs: 250000, m: metrics.New("dev", "test")}
 	for _, f := range files {
 		if err := d.file(f); err != nil {
 			t.Fatal(err)

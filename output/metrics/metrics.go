@@ -27,6 +27,13 @@ const (
 	BadCRC       = "bad_crc"       // a sync word but a failed CRC
 )
 
+// The activities service_last_activity_timestamp_seconds reports: what this
+// program is for. A fixed list.
+const (
+	activityDecode = "decode" // a message passed its CRC
+	activityPush   = "push"   // a push worked, or there was nothing to push
+)
+
 // register is the last reading heard from one port of an MTU.
 type register struct {
 	reading   uint64
@@ -49,6 +56,8 @@ type Registry struct {
 	mu        sync.Mutex
 	now       func() time.Time
 	start     time.Time
+	version   string
+	revision  string
 	samples   int64
 	noiseDB   float64
 	haveNoise bool
@@ -59,15 +68,19 @@ type Registry struct {
 	pushing      bool // set by the first call to Push
 	pushed       uint64
 	pushFailures uint64
+	lastPush     time.Time // the last push that worked
 }
 
-// New returns an empty Registry.
-func New() *Registry {
+// New returns an empty Registry for a binary of this version (v0.3.1, or
+// dev) built from this git commit.
+func New(version, revision string) *Registry {
 	return &Registry{
-		now:    time.Now,
-		start:  time.Now(),
-		bursts: map[string]uint64{Decoded: 0, NoModulation: 0, NoSync: 0, BadCRC: 0},
-		meters: map[uint32]*meter{},
+		now:      time.Now,
+		start:    time.Now(),
+		version:  version,
+		revision: revision,
+		bursts:   map[string]uint64{Decoded: 0, NoModulation: 0, NoSync: 0, BadCRC: 0},
+		meters:   map[uint32]*meter{},
 	}
 }
 
@@ -108,6 +121,8 @@ func (r *Registry) Push(sent int, failed bool) {
 	r.pushed += uint64(sent)
 	if failed {
 		r.pushFailures++
+	} else {
+		r.lastPush = r.now()
 	}
 }
 
@@ -153,7 +168,8 @@ func seconds(t time.Time) float64 { return float64(t.UnixMilli()) / 1000 }
 // WriteTo writes every metric in the Prometheus text format.
 func (r *Registry) WriteTo(w io.Writer) (int64, error) {
 	r.mu.Lock()
-	fams := r.radio()
+	fams := r.service()
+	fams = append(fams, r.radio()...)
 	fams = append(fams, r.meterFamilies()...)
 	r.mu.Unlock()
 	fams = append(fams, process(r.start)...)
@@ -168,6 +184,24 @@ func (r *Registry) WriteTo(w io.Writer) (int64, error) {
 	}
 	n, err := io.WriteString(w, b.String())
 	return int64(n), err
+}
+
+// service returns the metrics every homelab service exports under the same
+// names, for the shared Service dashboard.
+func (r *Registry) service() []*family {
+	info := &family{name: "service_build_info", kind: "gauge", help: "Always 1. The labels say which build this is."}
+	info.add(fmt.Sprintf(`{goarch=%q,goos=%q,goversion=%q,revision=%q,version=%q}`,
+		runtime.GOARCH, runtime.GOOS, runtime.Version(), r.revision, r.version), 1)
+
+	// Each activity is absent until it first succeeds.
+	last := &family{name: "service_last_activity_timestamp_seconds", kind: "gauge", help: "When the service last did each part of its job, as a Unix time."}
+	if !r.lastFrame.IsZero() {
+		last.add(fmt.Sprintf(`{activity=%q}`, activityDecode), seconds(r.lastFrame))
+	}
+	if !r.lastPush.IsZero() {
+		last.add(fmt.Sprintf(`{activity=%q}`, activityPush), seconds(r.lastPush))
+	}
+	return []*family{info, last}
 }
 
 // radio returns the metrics about the processing itself.
@@ -249,11 +283,19 @@ func process(start time.Time) []*family {
 	if v, ok := cpuSeconds(); ok {
 		cpu.add("", v)
 	}
-	rss := &family{name: "process_resident_memory_bytes", kind: "gauge", help: "Resident memory size."}
+	rss := &family{name: "process_resident_memory_bytes", kind: "gauge", help: "Resident memory size in bytes."}
 	if v, ok := residentBytes(); ok {
 		rss.add("", v)
 	}
-	return []*family{info, routines, alloc, sys, started, cpu, rss}
+	openFDs := &family{name: "process_open_fds", kind: "gauge", help: "Number of open file descriptors."}
+	if v, ok := openFileDescriptors(); ok {
+		openFDs.add("", v)
+	}
+	maxFDs := &family{name: "process_max_fds", kind: "gauge", help: "Maximum number of open file descriptors."}
+	if v, ok := maxFileDescriptors(); ok {
+		maxFDs.add("", v)
+	}
+	return []*family{info, routines, alloc, sys, started, cpu, rss, openFDs, maxFDs}
 }
 
 // ServeHTTP serves the metrics.

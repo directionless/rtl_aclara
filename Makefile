@@ -2,6 +2,8 @@
 # it, the commit, and "-dirty" when there were uncommitted changes. CI sets it
 # explicitly to the tag being released.
 VERSION ?= $(shell git describe --tags --always --dirty)
+# The commit, for the revision label on service_build_info.
+REVISION ?= $(shell git rev-parse HEAD)
 
 # The platforms `make dist` builds for, as GOOS/GOARCH.
 PLATFORMS := linux/amd64 linux/arm64
@@ -9,7 +11,7 @@ PLATFORMS := linux/amd64 linux/arm64
 BINARY  := rtl_aclara
 PKG     := ./cmd/rtl_aclara
 DIST    := dist
-LDFLAGS := -s -w -X main.version=$(VERSION)
+LDFLAGS := -s -w -X main.version=$(VERSION) -X main.revision=$(REVISION)
 
 # Static, path-free binaries, the same wherever they're built.
 export CGO_ENABLED := 0

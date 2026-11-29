@@ -289,8 +289,16 @@ About the processing (always every meter, whatever `-id` says):
 | `rtl_aclara_push_points_total` | | Hourly points pushed, repeats included. Only with `-push-url`, like the next |
 | `rtl_aclara_push_failures_total` | | Pushes that failed. The points are kept and tried again |
 
+The ones every homelab service exports, for the shared Service dashboard:
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `service_build_info` | `version`, `revision`, `goversion`, `goos`, `goarch` | Always 1. `version` is the release tag (or `git describe`, or `dev`); `revision` is the git commit |
+| `service_last_activity_timestamp_seconds` | `activity` | When each part of the job last succeeded: `decode` when a message last passed its CRC (the same time as `rtl_aclara_last_frame_timestamp_seconds`), `push` when a push last worked or found nothing to send (only with `-push-url`). Each is absent until it first happens |
+
 About the process, under the names the Prometheus Go client uses:
 `process_cpu_seconds_total`, `process_resident_memory_bytes` (Linux only),
+`process_open_fds` (Linux only), `process_max_fds`,
 `process_start_time_seconds`, `go_goroutines`, `go_memstats_alloc_bytes`,
 `go_memstats_sys_bytes`, `go_info`.
 

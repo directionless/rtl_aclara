@@ -1,7 +1,9 @@
 package metrics
 
 import (
+	"fmt"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -11,7 +13,7 @@ import (
 
 // The data here is made up.
 func filled() *Registry {
-	r := New()
+	r := New("v0.3.1", "3f2c9a1")
 	at := time.Date(2026, 1, 2, 3, 4, 5, 500e6, time.UTC)
 	r.now = func() time.Time { return at }
 
@@ -32,8 +34,10 @@ func filled() *Registry {
 	// Another MTU that sends a count of seconds instead of a date.
 	r.Meter(frame.Frame{MTUID: 87654321, Message: frame.Reading, Port: 1, Reading: 42, MeterAge: 6194 * time.Second, HasMeterAge: true}, at, -9)
 	r.Meter(frame.Frame{MTUID: 12345678, Message: frame.Short}, at.Add(2*time.Minute), -2.5)
+	r.now = func() time.Time { return at.Add(3 * time.Minute) }
 	r.Push(22, false)
-	r.Push(0, true)
+	r.now = func() time.Time { return at.Add(4 * time.Minute) }
+	r.Push(0, true) // failed, so the push activity stays at the last success
 	return r
 }
 
@@ -44,6 +48,11 @@ func TestWriteTo(t *testing.T) {
 	}
 	got := b.String()
 	for _, want := range []string{
+		"# TYPE service_build_info gauge\n" +
+			fmt.Sprintf(`service_build_info{goarch=%q,goos=%q,goversion=%q,revision="3f2c9a1",version="v0.3.1"} 1`, runtime.GOARCH, runtime.GOOS, runtime.Version()) + "\n",
+		"# TYPE service_last_activity_timestamp_seconds gauge\n" +
+			`service_last_activity_timestamp_seconds{activity="decode"} 1.7673230455e+09` + "\n" +
+			`service_last_activity_timestamp_seconds{activity="push"} 1.7673232255e+09` + "\n",
 		"# TYPE rtl_aclara_samples_total counter\nrtl_aclara_samples_total 500000\n",
 		"rtl_aclara_noise_floor_dbfs -16.2\n",
 		"# TYPE rtl_aclara_bursts_total counter\n" +
@@ -93,13 +102,40 @@ func TestWriteTo(t *testing.T) {
 // but the burst counters already exist at zero.
 func TestEmpty(t *testing.T) {
 	var b strings.Builder
-	New().WriteTo(&b)
+	New("v0.3.1", "3f2c9a1").WriteTo(&b)
 	got := b.String()
 	if strings.Contains(got, "aclara_mtu_") || strings.Contains(got, "rtl_aclara_noise_floor_dbfs") || strings.Contains(got, "rtl_aclara_push_") {
 		t.Errorf("unexpected lines:\n%s", got)
 	}
 	if !strings.Contains(got, `rtl_aclara_bursts_total{result="decoded"} 0`) {
 		t.Errorf("no zero burst counter:\n%s", got)
+	}
+	// Nothing has succeeded yet, so there is no activity series (a 0 would
+	// read as 1970), but the build info is there.
+	if strings.Contains(got, "service_last_activity_timestamp_seconds{") {
+		t.Errorf("activity before any success:\n%s", got)
+	}
+	if !strings.Contains(got, `service_build_info{`) {
+		t.Errorf("no build info:\n%s", got)
+	}
+}
+
+// A push that fails isn't activity; a successful one with nothing to send is.
+func TestPushActivity(t *testing.T) {
+	r := New("dev", "unknown")
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	r.now = func() time.Time { return at }
+	r.Push(0, true)
+	var b strings.Builder
+	r.WriteTo(&b)
+	if strings.Contains(b.String(), `activity="push"`) {
+		t.Errorf("a failed push set the activity:\n%s", b.String())
+	}
+	r.Push(0, false)
+	b.Reset()
+	r.WriteTo(&b)
+	if !strings.Contains(b.String(), `service_last_activity_timestamp_seconds{activity="push"} 1.767323045e+09`) {
+		t.Errorf("an empty successful push didn't set the activity:\n%s", b.String())
 	}
 }
 

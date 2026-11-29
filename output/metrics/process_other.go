@@ -2,5 +2,7 @@
 
 package metrics
 
-func cpuSeconds() (float64, bool)    { return 0, false }
-func residentBytes() (float64, bool) { return 0, false }
+func cpuSeconds() (float64, bool)          { return 0, false }
+func residentBytes() (float64, bool)       { return 0, false }
+func openFileDescriptors() (float64, bool) { return 0, false }
+func maxFileDescriptors() (float64, bool)  { return 0, false }

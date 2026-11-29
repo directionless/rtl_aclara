@@ -54,8 +54,9 @@ func TestLine(t *testing.T) {
 func TestFlush(t *testing.T) {
 	s := &server{}
 	p := pusher(s)
-	var sent, failures int
+	var sent, failures, reports int
 	p.Report = func(n int, failed bool) {
+		reports++
 		sent += n
 		if failed {
 			failures++
@@ -63,6 +64,10 @@ func TestFlush(t *testing.T) {
 	}
 	if err := p.Flush(); err != nil || len(s.bodies) != 0 {
 		t.Fatalf("an empty flush sent something: %v, %v", err, s.bodies)
+	}
+	// Nothing to send still counts as keeping up.
+	if reports != 1 || sent != 0 || failures != 0 {
+		t.Fatalf("empty flush reported %d times, %d sent, %d failures", reports, sent, failures)
 	}
 	p.Add(12345678, 1, hours)
 	if err := p.Flush(); err != nil {

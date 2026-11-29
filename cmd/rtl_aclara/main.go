@@ -30,9 +30,10 @@ import (
 	"github.com/directionless/rtl_aclara/rtltcp"
 )
 
-// version is set when building with make, to what
-// `git describe --tags --always --dirty` says.
-var version string
+// version and revision are set when building with make: version to what
+// `git describe --tags --always --dirty` says (the tag itself, for a
+// release), revision to the commit.
+var version, revision string
 
 // description heads the usage text.
 const description = `rtl_aclara reads Aclara STAR water meters over the air with an RTL-SDR
@@ -47,13 +48,30 @@ https://github.com/directionless/rtl_aclara
 
 // buildVersion returns the version this binary was built from: the one make
 // set, or else the one the Go toolchain works out from git by itself, which
-// says the same in another form.
+// says the same in another form, or else "dev" (go run, or a build outside
+// git).
 func buildVersion() string {
 	if version != "" {
 		return version
 	}
 	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
 		return bi.Main.Version
+	}
+	return "dev"
+}
+
+// buildRevision returns the git commit this binary was built from: the one
+// make set, or else the one the Go toolchain recorded, or else "unknown".
+func buildRevision() string {
+	if revision != "" {
+		return revision
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range bi.Settings {
+			if s.Key == "vcs.revision" && s.Value != "" {
+				return s.Value
+			}
+		}
 	}
 	return "unknown"
 }
@@ -387,7 +405,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("metrics: %v", err)
 		}
-		d.m = metrics.New()
+		d.m = metrics.New(buildVersion(), buildRevision())
 		mux := http.NewServeMux()
 		mux.Handle("/metrics", d.m)
 		go func() { log.Fatalf("metrics: %v", http.Serve(ln, mux)) }()

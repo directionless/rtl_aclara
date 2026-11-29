@@ -35,8 +35,9 @@ type Pusher struct {
 	url    string
 	client *http.Client
 
-	// Report, if set, is told after every attempt how many points went
-	// and whether it failed.
+	// Report, if set, is told after every flush how many points went and
+	// whether it failed. A flush with nothing to send reports 0 and no
+	// failure: there was nothing to push, so pushing is keeping up.
 	Report func(sent int, failed bool)
 	// Logf, if set, is told when pushing starts to fail and when it works
 	// again.
@@ -89,6 +90,9 @@ func (p *Pusher) Flush() error {
 	p.pending = nil
 	p.mu.Unlock()
 	if len(batch) == 0 {
+		if p.Report != nil {
+			p.Report(0, false)
+		}
 		return nil
 	}
 
