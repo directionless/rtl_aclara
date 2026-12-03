@@ -76,6 +76,52 @@
 // and have usage values up to 15. What their values cover is unknown, so
 // Hours leaves them alone.
 //
+// # Reading message (0x49), sent on the label's F1 frequency
+//
+// Seen from Aclara 3451-103-XBW "RF 3400" MTUs (FCC ID LLB2019006, hardware
+// L, firmware 01.06) on City of Austin Water meters, on F1 457.0375 MHz.
+// Every message heard from that deployment is 0x49 or a relative; none is
+// 0x41, so the two layouts appear to be different generations rather than
+// variants of one.
+//
+//	7-10  the meter's date and hour, as on 0x41                verified
+//	11    0x3c                                                 unknown
+//	12    high nibble 0x10 on a reading; low three bits are    verified
+//	      the top of the usage width map
+//	13    the low eight bits of the usage width map            verified
+//	14-17 the register, little-endian, 32 bits, in             verified
+//	      HUNDREDTHS OF A GALLON
+//	18..  eleven hourly usage values, newest first, also in    verified
+//	      hundredths of a gallon
+//
+// Byte 13 is NOT the 0x41 port-and-width byte. On 0x49 it is the width map
+// described at usage49, and applying the 0x41 rule for it ("bits 0, 1, 4, 5
+// or 7 set means this is not a reading") rejects ordinary messages: those
+// bits are set whenever the corresponding hour needs the wider form.
+//
+// Each usage value is three nibbles, or five where its width bit is set, so
+// the message grows by one byte for every two wide hours. That is the whole
+// of the length variation: 21 + byte 2 / 8 still gives the length.
+//
+// # Why the 0x49 fields are believed
+//
+// Across 183 messages from 50 MTUs in one neighbourhood, the length rule
+// held on every message. For consecutive messages from one MTU whose dates
+// were N hours apart, the N newest usage values summed to the difference of
+// the two registers, as exact integer equality, in 88 of 88 pairs from 33
+// MTUs. Decoding the same fields as fixed three-nibble runs gives 59 of 88.
+//
+// The unit and the register offset were checked against a meter's own
+// mechanical dial and against the hourly consumption the utility publishes
+// for that account: every hour of every message checked agreed with the
+// utility to within its published rounding of 0.1 gal, including hours of
+// 46.8 and 126.7 gal that do not fit a three-nibble field at all.
+//
+// What picks the wide form is not established. In the 88 verified pairs
+// every value of 2048 or more is wide and none below it is, and wide values
+// run from 2057 to 82115, but that threshold is an observation, not a rule
+// taken from the meter.
+//
 // # Short message (0x21), sent on F2 60 s after the reading message
 //
 //	7-10  e.g. 68 e6 70 00; the first byte rises by about    unknown
@@ -286,6 +332,12 @@ func Decode(body []byte) (Frame, bool) {
 
 	var f Frame
 	n, known := lengths[[2]byte{raw[1], raw[2]}]
+	if !known && raw[1] == 0x49 {
+		// 0x49 carries a variable number of wide usage fields, so its
+		// length cannot be tabulated by byte 2 alone; the 21 + byte 2 / 8
+		// rule gives it directly.
+		n, known = 21+int(raw[2])/8, true
+	}
 	f.KnownType = known
 	if !known {
 		// Unknown message type: take the first length whose CRC fits.
@@ -324,10 +376,71 @@ func Decode(body []byte) (Frame, bool) {
 		// where a non-zero value would have shifted into it.
 		f.Usage = f.Usage[:11]
 		f.Flags = [3]byte{by[0], by[12], by[13]}
+	case by[1] == 0x49 && len(by) >= 21 && by[12]&0xf0 == 0x10:
+		f.Message = Reading
+		f.Reading = uint64(by[14]) | uint64(by[15])<<8 |
+			uint64(by[16])<<16 | uint64(by[17])<<24
+		f.ReadingBits = 32
+		// Byte 13 is the usage width map on 0x49, so it does not carry
+		// the port here. Whether 0x49 MTUs can have two registers, and
+		// where that would be flagged, is not established.
+		f.Port = 1
+		f.MeterTime = meterTime(by[7:11])
+		if f.MeterTime.IsZero() && by[7] == 0 && by[8] == 0 {
+			f.MeterAge = time.Duration(uint16(by[9])|uint16(by[10])<<8) * time.Second
+			f.HasMeterAge = true
+		}
+		f.Usage = usage49(by)
+		f.Flags = [3]byte{by[0], by[12], by[13]}
 	case by[1] == 0x21:
 		f.Message = Short
 	}
 	return f, true
+}
+
+// usage49 decodes the eleven hourly values of a 0x49 message, newest first,
+// or nil when the message is too short to hold them.
+//
+// Each value is a run of nibbles in the order sent, least significant nibble
+// first. The run is three nibbles wide normally and five when the matching
+// bit of the width map is set, so a message grows by two nibbles for every
+// hour that needs the wider form.
+//
+// The width map is eleven bits: for value k, counting the newest as zero,
+// bit 10-k. Bits 0 to 7 are byte 13; bits 8, 9 and 10 are bits 0, 1 and 2 of
+// byte 12.
+func usage49(by []byte) []int {
+	if len(by) < 19 {
+		return nil
+	}
+	nib := make([]int, 0, 2*(len(by)-18))
+	for _, b := range by[18:] {
+		nib = append(nib, int(b>>4), int(b&15))
+	}
+	out := make([]int, 0, 11)
+	for k, i := 0, 0; k < 11; k++ {
+		p := 10 - k
+		wide := false
+		if p < 8 {
+			wide = by[13]>>uint(p)&1 == 1
+		} else {
+			wide = by[12]>>uint(p-8)&1 == 1
+		}
+		w := 3
+		if wide {
+			w = 5
+		}
+		if i+w > len(nib) {
+			return nil
+		}
+		v := 0
+		for j := 0; j < w; j++ {
+			v |= nib[i+j] << (4 * j)
+		}
+		out = append(out, v)
+		i += w
+	}
+	return out
 }
 
 // readingWidth returns how many bytes of reading a 0x41 message carries, or
