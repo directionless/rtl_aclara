@@ -1,7 +1,8 @@
 package frame
 
 // decode49 fills in a 0x49 reading message, laid out as the package comment
-// describes. It leaves f as it is when the message is too short or byte 12
+// describes. The layout was worked out from 3451-103-XBW "RF 3400" MTUs (FCC
+// ID LLB2019006) on City of Austin Water meters. It leaves f as it is when the message is too short or byte 12
 // doesn't mark it as a reading.
 func (f *Frame) decode49(by []byte) {
 	if len(by) < 21 || by[12]&0xf0 != 0x10 {

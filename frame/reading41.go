@@ -1,7 +1,8 @@
 package frame
 
 // decode41 fills in a 0x41 reading message, laid out as the package comment
-// describes. It leaves f as it is when byte 13 doesn't describe a reading
+// describes. The layout was worked out from 3321-012-DBW MTUs (FCC ID
+// LLB09010B1W) on one utility's meters. It leaves f as it is when byte 13 doesn't describe a reading
 // that fits the message's length.
 func (f *Frame) decode41(by []byte) {
 	width := readingWidth(by)

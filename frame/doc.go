@@ -34,8 +34,8 @@
 //
 // The message types decoded are:
 //
-//	0x41  reading message, on F1 (FCC ID LLB09010B1W MTUs)
-//	0x49  reading message, on F1 (3451-103-XBW "RF 3400" MTUs)
+//	0x41  reading message, on F1
+//	0x49  reading message, on F1
 //	0x21  short message, on F2, 60 s after the reading message
 //
 // Others (0x4b, 0x4c, 0x50, 0x55 and 0x57 have been seen alongside 0x49)
@@ -47,6 +47,34 @@
 // are not always zero: 0x89 and 0xa1 have both been seen. They are dropped
 // by the division, and what they mean is unknown. The short message has
 // 0x40 there and is 13 bytes.
+//
+// # Which MTUs send which layout
+//
+// A layout is chosen by byte 1 alone, and each was worked out from one
+// deployment. The models below are from MTU labels read there:
+//
+//	0x41  model 3321-012-DBW, "MTU, 2-WAY, ENCDR, 1P, EXT RNG, HRR",
+//	      rev D17-18, firmware 43, FCC ID LLB09010B1W; label F1
+//	      467.3625 MHz, F2 457.7125 MHz. About 67 meters in one
+//	      neighbourhood, on one utility. Some of them send a second port,
+//	      so not all can be this one-port ("1P") model.
+//	0x21  from the 0x41 deployment, on its F2. Whether RF 3400 MTUs send
+//	      one is not known.
+//	0x49  model 3451-103-XBW "RF 3400", hardware L, firmware 01.06, FCC
+//	      ID LLB2019006; label F1 457.0375 MHz. 50 MTUs in one
+//	      neighbourhood on City of Austin Water meters, which sent no 0x41.
+//
+// The models of the other meters heard are not known: they are assumed to
+// be like the one whose label was read, because their messages fit the
+// same layout. Nothing says Aclara keeps byte 1 meaning one layout across
+// its product lines, or that the register unit goes with the layout (more
+// likely it is set by the meter the MTU is wired to). A message from another
+// model that happens to share a type byte could decode as a reading with
+// wrong values. The length rule and the CRC catch some of that; the check
+// that catches the rest is the one the layouts were verified with: from
+// consecutive messages of one register, the newest usage values should
+// add up exactly to the change in the register. Report a deployment where
+// that fails, with the MTU's label.
 //
 // # Reading message (0x41), sent on the label's F1 frequency
 //
@@ -72,7 +100,8 @@
 // value is what the register counted in one hour, the newest hour ending at
 // the meter's date and hour.
 //
-// The register on the meters seen counts cubic feet.
+// The register on the meters seen counts cubic feet. That is a property of
+// those meters, not of the layout.
 //
 // # Why the inferred 0x41 fields are believed
 //
@@ -96,11 +125,9 @@
 //
 // # Reading message (0x49), sent on the label's F1 frequency
 //
-// Seen from Aclara 3451-103-XBW "RF 3400" MTUs (FCC ID LLB2019006, hardware
-// L, firmware 01.06) on City of Austin Water meters, on F1 457.0375 MHz.
-// Every message heard from that deployment is 0x49 or a relative; none is
-// 0x41, so the two layouts appear to be different generations rather than
-// variants of one.
+// Seen from the RF 3400 deployment described above. Every message heard
+// from it is 0x49 or a relative; none is 0x41, so the two layouts appear to
+// be different generations rather than variants of one.
 //
 //	7-10  the meter's date and hour, as on 0x41                verified
 //	11    0x3c                                                 unknown

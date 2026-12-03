@@ -20,7 +20,9 @@ const (
 	Unknown = "unknown"
 )
 
-// Message types, byte 1 of every message.
+// Message types, byte 1 of every message. Each is known from one deployment
+// of one MTU model; see "Which MTUs send which layout" in the package
+// comment before trusting one on another model.
 const (
 	type41 = 0x41 // reading message, see reading41.go
 	type49 = 0x49 // reading message, see reading49.go
