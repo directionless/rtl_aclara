@@ -1,131 +1,3 @@
-// Package frame turns the bits of an Aclara STAR MTU burst into a message.
-//
-// It knows nothing about radios or samples: bits in, fields out.
-//
-// None of this comes from a specification. It was worked out from about
-// 225 messages from 67 meters. "Verified" below means it held on every
-// message with a good CRC, or was checked against a meter's label and dial.
-// "Inferred" means it fits everything seen and is explained after the
-// tables. "Unknown" means just that.
-//
-// # On the air
-//
-// A burst is about 5 ms of bare carrier, about 94 alternating bits of
-// preamble, the 16-bit sync word 1101001010110100, the message, and 28 more
-// bits of unknown purpose. Every byte of the message is sent least
-// significant bit first; this package turns each one round, and the offsets
-// below count those bytes from the first after the sync word.
-//
-// The message ends in a CRC-16: polynomial 0x1021, initial value 0xFFFF, no
-// final XOR, computed over the message's bits in the order they were sent
-// (before turning the bytes round), and sent most significant bit first.
-// Run over message and CRC together it gives zero. (Verified.)
-//
-// # Every message
-//
-//	0     0x0a, sometimes 0x2a                               unknown
-//	1     0x41 reading message, 0x21 short message           verified
-//	2     goes with the length, see below                    verified
-//	3-6   MTU ID, little-endian, as printed on the label     verified
-//
-// A reading message is 21 bytes plus byte 2 divided by 8, CRC included:
-// 23, 24, 25 or 26 bytes for byte 2 of 0x10, 0x18, 0x20 or 0x28. The short
-// message has 0x40 there and is 13 bytes.
-//
-// # Reading message (0x41), sent on the label's F1 frequency
-//
-//	7-10  the meter's date and hour, or a count of seconds   inferred
-//	11    0x3c on most meters, 0x97 on a few, 0x00 once      unknown
-//	12    0xa0 to 0xbd, changing from message to message     unknown
-//	13    bit 6: port; bits 2-3: reading bytes minus one     inferred
-//	14..  the reading, little-endian, 1 to 4 bytes           verified
-//	last 6 bytes before the CRC: eleven usage values         inferred
-//
-// Bytes 7-10, read as one big-endian number, hold six bits of year (from
-// 2000), four of month, five of day, five of hour and twelve zero bits.
-// The clock looks like UTC. A few MTUs have zeros in bytes 7-8 instead, and
-// in bytes 9-10 a little-endian count of seconds since the reading was
-// taken.
-//
-// Byte 13: an MTU with two registers sends two messages 60 s apart, the
-// second with bit 6 set. With any of bits 0, 1, 4, 5 or 7 set (seen once,
-// 0x11) the message is not a reading, and is reported as unknown.
-//
-// The usage values are four bits each, newest first, the low half of each
-// byte before the high half. The twelfth half-byte is always zero. Each
-// value is what the register counted in one hour, the newest hour ending at
-// the meter's date and hour.
-//
-// # Why the inferred fields are believed
-//
-// A meter takes a reading every six hours and sends it once, at what looks
-// like a random time in the six hours after. In all 131 pairs of
-// consecutive messages from one register, the date stepped six hours, the
-// usage list shifted six places, and the reading rose by exactly the sum of
-// the six new values. Messages were heard zero to six hours after their
-// date in 180 of 189 cases.
-//
-// The exceptions are meters whose clocks are wrong. Seven messages from
-// five meters were heard before their own date, by up to three hours; a
-// fixed error per meter explains each. So the date is the meter's opinion.
-//
-// The count of seconds was checked on two MTUs heard three times each: the
-// time heard less the count gave times six hours apart to the second.
-//
-// Meters with 0x97 in byte 11 were heard up to 16 hours after their date
-// and have usage values up to 15. What their values cover is unknown, so
-// Hours leaves them alone.
-//
-// # Reading message (0x49), sent on the label's F1 frequency
-//
-// Seen from Aclara 3451-103-XBW "RF 3400" MTUs (FCC ID LLB2019006, hardware
-// L, firmware 01.06) on City of Austin Water meters, on F1 457.0375 MHz.
-// Every message heard from that deployment is 0x49 or a relative; none is
-// 0x41, so the two layouts appear to be different generations rather than
-// variants of one.
-//
-//	7-10  the meter's date and hour, as on 0x41                verified
-//	11    0x3c                                                 unknown
-//	12    high nibble 0x10 on a reading; low three bits are    verified
-//	      the top of the usage width map
-//	13    the low eight bits of the usage width map            verified
-//	14-17 the register, little-endian, 32 bits, in             verified
-//	      HUNDREDTHS OF A GALLON
-//	18..  eleven hourly usage values, newest first, also in    verified
-//	      hundredths of a gallon
-//
-// Byte 13 is NOT the 0x41 port-and-width byte. On 0x49 it is the width map
-// described at usage49, and applying the 0x41 rule for it ("bits 0, 1, 4, 5
-// or 7 set means this is not a reading") rejects ordinary messages: those
-// bits are set whenever the corresponding hour needs the wider form.
-//
-// Each usage value is three nibbles, or five where its width bit is set, so
-// the message grows by one byte for every two wide hours. That is the whole
-// of the length variation: 21 + byte 2 / 8 still gives the length.
-//
-// # Why the 0x49 fields are believed
-//
-// Across 183 messages from 50 MTUs in one neighbourhood, the length rule
-// held on every message. For consecutive messages from one MTU whose dates
-// were N hours apart, the N newest usage values summed to the difference of
-// the two registers, as exact integer equality, in 88 of 88 pairs from 33
-// MTUs. Decoding the same fields as fixed three-nibble runs gives 59 of 88.
-//
-// The unit and the register offset were checked against a meter's own
-// mechanical dial and against the hourly consumption the utility publishes
-// for that account: every hour of every message checked agreed with the
-// utility to within its published rounding of 0.1 gal, including hours of
-// 46.8 and 126.7 gal that do not fit a three-nibble field at all.
-//
-// What picks the wide form is not established. In the 88 verified pairs
-// every value of 2048 or more is wide and none below it is, and wide values
-// run from 2057 to 82115, but that threshold is an observation, not a rule
-// taken from the meter.
-//
-// # Short message (0x21), sent on F2 60 s after the reading message
-//
-//	7-10  e.g. 68 e6 70 00; the first byte rises by about    unknown
-//	      one per 256 s across meters
 package frame
 
 import (
@@ -143,20 +15,43 @@ const preambleBits = 32
 
 // Message kinds.
 const (
-	Reading = "reading" // byte 1 is 0x41; sent on F1
+	Reading = "reading" // byte 1 is 0x41 or 0x49; sent on F1
 	Short   = "short"   // byte 1 is 0x21; sent on F2, 60 s after the reading
 	Unknown = "unknown"
 )
 
+// Message types, byte 1 of every message. Each is known from one deployment
+// of one MTU model; see "Which MTUs send which layout" in the package
+// comment before trusting one on another model.
+const (
+	type41 = 0x41 // reading message, see reading41.go
+	type49 = 0x49 // reading message, see reading49.go
+	type21 = 0x21 // short message
+)
+
 // lengths maps (byte 1, byte 2) to the message length in bytes after the
-// sync word, CRC included. On reading messages it has always been 21 plus
-// byte 2 divided by 8.
+// sync word, CRC included, for the types whose byte 2 takes only a few
+// values. On reading messages it has always been 21 plus byte 2 divided by 8.
 var lengths = map[[2]byte]int{
-	{0x41, 0x28}: 26, // 32-bit reading
-	{0x41, 0x20}: 25, // 24-bit reading
-	{0x41, 0x18}: 24, // 16-bit reading
-	{0x41, 0x10}: 23, // 8-bit reading
-	{0x21, 0x40}: 13,
+	{type41, 0x28}: 26, // 32-bit reading
+	{type41, 0x20}: 25, // 24-bit reading
+	{type41, 0x18}: 24, // 16-bit reading
+	{type41, 0x10}: 23, // 8-bit reading
+	{type21, 0x40}: 13,
+}
+
+// messageLength returns the length in bytes after the sync word, CRC
+// included, of a message whose bytes 1 and 2 are given, or false when the
+// type is not one we know.
+func messageLength(b1, b2 byte) (int, bool) {
+	if b1 == type49 {
+		// 0x49 carries a variable number of wide usage fields, so its
+		// length cannot be tabulated by byte 2; the 21 + byte 2 / 8 rule
+		// gives it directly.
+		return 21 + int(b2)/8, true
+	}
+	n, ok := lengths[[2]byte{b1, b2}]
+	return n, ok
 }
 
 // Frame is one decoded message.
@@ -164,8 +59,8 @@ type Frame struct {
 	// Bytes are the message bytes after the sync word, each one reflected
 	// (the meter sends the least significant bit first), without the CRC.
 	Bytes []byte
-	// KnownType says the message length came from the table, not from
-	// trying lengths until the CRC fitted.
+	// KnownType says the message length came from what we know of its
+	// type, not from trying lengths until the CRC fitted.
 	KnownType bool
 	CRCOK     bool
 	MTUID     uint32
@@ -173,10 +68,13 @@ type Frame struct {
 
 	// The rest is set on reading messages only.
 
+	// Reading is the register's count, in the register's unit: cubic feet
+	// on the 0x41 meters seen, hundredths of a gallon on 0x49.
 	Reading     uint64
 	ReadingBits int
 	// Port is 1 or 2. An MTU with two registers sends the second one's
-	// reading 60 s after the first, with bit 6 of byte 13 set (inferred).
+	// reading 60 s after the first, with bit 6 of byte 13 set (inferred, on
+	// 0x41). It is always 1 on 0x49, where no port flag is known.
 	Port int
 	// MeterTime is the date and hour the meter put in the message, by its
 	// own clock, which looks like UTC but is hours off on some meters. We
@@ -189,10 +87,12 @@ type Frame struct {
 	MeterAge    time.Duration
 	HasMeterAge bool
 	// Usage is what the register counted in each of the eleven hours up to
-	// MeterTime, newest first (inferred).
+	// MeterTime, newest first, in the same unit as Reading (inferred). On
+	// 0x41 each value is four bits; on 0x49, twelve or twenty.
 	Usage []int
-	// Flags are bytes 0, 12 and 13. Byte 13 holds the port and the reading
-	// width; the rest is unknown.
+	// Flags are bytes 0, 12 and 13. On 0x41 byte 13 holds the port and the
+	// reading width; on 0x49 bytes 12 and 13 hold the usage width map. The
+	// rest is unknown.
 	Flags [3]byte
 }
 
@@ -331,13 +231,7 @@ func Decode(body []byte) (Frame, bool) {
 	}
 
 	var f Frame
-	n, known := lengths[[2]byte{raw[1], raw[2]}]
-	if !known && raw[1] == 0x49 {
-		// 0x49 carries a variable number of wide usage fields, so its
-		// length cannot be tabulated by byte 2 alone; the 21 + byte 2 / 8
-		// rule gives it directly.
-		n, known = 21+int(raw[2])/8, true
-	}
+	n, known := messageLength(raw[1], raw[2])
 	f.KnownType = known
 	if !known {
 		// Unknown message type: take the first length whose CRC fits.
@@ -355,108 +249,26 @@ func Decode(body []byte) (Frame, bool) {
 	f.MTUID = uint32(by[3]) | uint32(by[4])<<8 | uint32(by[5])<<16 | uint32(by[6])<<24
 	f.Message = Unknown
 
-	switch {
-	case by[1] == 0x41 && readingWidth(by) > 0:
-		f.Message = Reading
-		width := readingWidth(by)
-		for k := width - 1; k >= 0; k-- {
-			f.Reading = f.Reading<<8 | uint64(by[14+k])
-		}
-		f.ReadingBits = 8 * width
-		f.Port = 1 + int(by[13]>>6&1)
-		f.MeterTime = meterTime(by[7:11])
-		if f.MeterTime.IsZero() && by[7] == 0 && by[8] == 0 {
-			f.MeterAge = time.Duration(uint16(by[9])|uint16(by[10])<<8) * time.Second
-			f.HasMeterAge = true
-		}
-		for _, b := range by[len(by)-6:] {
-			f.Usage = append(f.Usage, int(b&15), int(b>>4))
-		}
-		// The twelfth nibble has been zero in every message seen, also
-		// where a non-zero value would have shifted into it.
-		f.Usage = f.Usage[:11]
-		f.Flags = [3]byte{by[0], by[12], by[13]}
-	case by[1] == 0x49 && len(by) >= 21 && by[12]&0xf0 == 0x10:
-		f.Message = Reading
-		f.Reading = uint64(by[14]) | uint64(by[15])<<8 |
-			uint64(by[16])<<16 | uint64(by[17])<<24
-		f.ReadingBits = 32
-		// Byte 13 is the usage width map on 0x49, so it does not carry
-		// the port here. Whether 0x49 MTUs can have two registers, and
-		// where that would be flagged, is not established.
-		f.Port = 1
-		f.MeterTime = meterTime(by[7:11])
-		if f.MeterTime.IsZero() && by[7] == 0 && by[8] == 0 {
-			f.MeterAge = time.Duration(uint16(by[9])|uint16(by[10])<<8) * time.Second
-			f.HasMeterAge = true
-		}
-		f.Usage = usage49(by)
-		f.Flags = [3]byte{by[0], by[12], by[13]}
-	case by[1] == 0x21:
+	switch by[1] {
+	case type41:
+		f.decode41(by)
+	case type49:
+		f.decode49(by)
+	case type21:
 		f.Message = Short
 	}
 	return f, true
 }
 
-// usage49 decodes the eleven hourly values of a 0x49 message, newest first,
-// or nil when the message is too short to hold them.
-//
-// Each value is a run of nibbles in the order sent, least significant nibble
-// first. The run is three nibbles wide normally and five when the matching
-// bit of the width map is set, so a message grows by two nibbles for every
-// hour that needs the wider form.
-//
-// The width map is eleven bits: for value k, counting the newest as zero,
-// bit 10-k. Bits 0 to 7 are byte 13; bits 8, 9 and 10 are bits 0, 1 and 2 of
-// byte 12.
-func usage49(by []byte) []int {
-	if len(by) < 19 {
-		return nil
+// setMeterTime sets MeterTime from bytes 7 to 10 of a reading message, or,
+// when they hold no date and bytes 7 and 8 are zero, MeterAge from bytes 9
+// and 10, a little-endian count of seconds.
+func (f *Frame) setMeterTime(by []byte) {
+	f.MeterTime = meterTime(by[7:11])
+	if f.MeterTime.IsZero() && by[7] == 0 && by[8] == 0 {
+		f.MeterAge = time.Duration(uint16(by[9])|uint16(by[10])<<8) * time.Second
+		f.HasMeterAge = true
 	}
-	nib := make([]int, 0, 2*(len(by)-18))
-	for _, b := range by[18:] {
-		nib = append(nib, int(b>>4), int(b&15))
-	}
-	out := make([]int, 0, 11)
-	for k, i := 0, 0; k < 11; k++ {
-		p := 10 - k
-		wide := false
-		if p < 8 {
-			wide = by[13]>>uint(p)&1 == 1
-		} else {
-			wide = by[12]>>uint(p-8)&1 == 1
-		}
-		w := 3
-		if wide {
-			w = 5
-		}
-		if i+w > len(nib) {
-			return nil
-		}
-		v := 0
-		for j := 0; j < w; j++ {
-			v |= nib[i+j] << (4 * j)
-		}
-		out = append(out, v)
-		i += w
-	}
-	return out
-}
-
-// readingWidth returns how many bytes of reading a 0x41 message carries, or
-// 0 when it isn't laid out as a reading. Byte 13 gives the width, less one,
-// in bits 2 and 3, and it has to fit the message's length. Bit 6 is the
-// port. A message with other bits set there has been seen once, with a
-// payload of nearly all ones; that is not a reading.
-func readingWidth(by []byte) int {
-	if len(by) < 21 || by[13]&0xb3 != 0 {
-		return 0
-	}
-	width := int(by[13]>>2&3) + 1
-	if width != len(by)-20 {
-		return 0
-	}
-	return width
 }
 
 // meterTime unpacks bytes 7 to 10, read as one big-endian number: six bits
