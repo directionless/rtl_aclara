@@ -8,7 +8,8 @@
 Reads Aclara STAR water meters over the air with an RTL-SDR stick.
 
 Many water utilities fit their meters with an Aclara radio unit (an "MTU",
-FCC ID LLB09010B1W) that transmits the meter's reading a few times a day on
+such as FCC ID LLB09010B1W, or the newer 3451-103-XBW "RF 3400", FCC ID
+LLB2019006) that transmits the meter's reading a few times a day on
 a licensed frequency between 450 and 470 MHz. The transmissions aren't
 encrypted. This program listens for them and gives you, for every meter in
 range:
@@ -23,7 +24,10 @@ database. Each of those is off until you ask for it. It only listens; it
 never transmits.
 
 **Status: proof of concept.** It has decoded one neighbourhood's meters, on
-one utility's frequencies, for a few days. The message format was worked
+one utility's frequencies, for a few days. A contributor has since added
+the message layout sent by the newer RF 3400 MTUs, worked out from another
+utility's meters (City of Austin Water); the two layouts report in
+different units (see `reading` below). The message format was worked
 out from captures, not from a specification, and parts of it are still
 unknown; the code says which. There is no MQTT or Home Assistant output
 yet.
@@ -148,12 +152,12 @@ work any of them out.
 |---|---|
 | `mtu_id` | The MTU ID, as printed on the label |
 | `message` | The message's type, from its second byte: `reading`, `short` (a second, short message on the F2 frequency) or `unknown` (a good CRC but a layout we don't know; only `hex` is of use) |
-| `reading` | The register's own count, in the register's unit (ours is cubic feet). Reading messages only, like the next five |
-| `reading_bits` | How wide the meter made the reading: 8, 16, 24 or 32 bits |
-| `port` | 1, or 2 for the second register on an MTU that has two. Such an MTU sends the second reading 60 s after the first, under the same `mtu_id` |
+| `reading` | The register's own count, in the register's unit. Reading messages only, like the next five. The unit depends on the meter, and nothing in the message says which it is: ours, which send `41` as the second byte of `hex`, count cubic feet; the RF 3400 MTUs, which send `49` there, count hundredths of a gallon |
+| `reading_bits` | How wide the meter made the reading: 8, 16, 24 or 32 bits. Always 32 on `49` messages |
+| `port` | 1, or 2 for the second register on an MTU that has two. Such an MTU sends the second reading 60 s after the first, under the same `mtu_id`. Always 1 on `49` messages, where no port flag is known |
 | `meter_time` | The date and hour by the meter's own clock, which looks like UTC; always on the hour. We take it to be when the reading was taken. Missing for the few MTUs that send no date |
-| `usage_newest_first` | Eleven small numbers the meter sends with every reading: what the register counted in each of the eleven hours up to the reading, newest first, in the reading's unit. The program doesn't derive these from readings; a message carries them whole, so one message is enough to get them. Six are new in each message and five repeat the message before. (On a few meters, those with `97` as the first byte after the date in `hex`, the values may cover something else) |
-| `flags` | Bytes 0, 12 and 13 of the message in hex. Mostly not understood |
+| `usage_newest_first` | Eleven numbers the meter sends with every reading: what the register counted in each of the eleven hours up to the reading, newest first, in the reading's unit (up to 15 on `41` messages; on `49` messages, in hundredths of a gallon, they can run into the tens of thousands). The program doesn't derive these from readings; a message carries them whole, so one message is enough to get them. Six are new in each message and five repeat the message before. (On a few meters, those with `97` as the first byte after the date in `hex`, the values may cover something else) |
+| `flags` | Bytes 0, 12 and 13 of the message in hex. Mostly not understood. On `41` messages byte 13 carries the port and the reading's width; on `49` messages bytes 12 and 13 say which usage values are sent wide |
 | `hex` | The whole message after the sync word, without the CRC, each byte with its bits put back in order |
 
 That a field is sent by the meter is certain. What it means is, for
@@ -168,7 +172,7 @@ where the evidence is.
 | `heard_time` | When this program heard the message. This machine's clock, UTC, to the millisecond. Not set when decoding capture files |
 | `meter_age_s` | How old the reading was when it was heard, by the meter's account, in seconds. For a message with a `meter_time` the program computes it: `heard_time` minus `meter_time`. The MTUs that send no date send a count of seconds since the reading instead; for those it is that count, as the meter sent it |
 | `file` | The capture file, when decoding files |
-| `known_type` | Whether the message's length came from the table of known types (otherwise: the first length whose CRC fitted) |
+| `known_type` | Whether the message's length came from what is known of its type (otherwise: the first length whose CRC fitted) |
 | `crc_ok` | Whether the meter's checksum fitted. Always true; messages that fail are not output |
 | `offset_hz` | Carrier offset from the tuned frequency, as measured. Mostly the stick's own error |
 | `burst_ms` | Length of the burst, as measured |
@@ -338,7 +342,7 @@ The detail lives next to the code it describes, so that it stays true:
 
 | For | Read |
 |---|---|
-| The message layout byte by byte, what is verified, inferred or unknown, and the evidence | The comment at the top of `frame/frame.go` |
+| The message layout byte by byte, what is verified, inferred or unknown, and the evidence | The package comment, in `frame/doc.go` |
 | Steps 1 to 4 in full | The comment at the top of `demod/slice.go` |
 | The whole decoder in one short Python file, standard library only | `reference/decode_cu8.py` |
 
@@ -356,7 +360,7 @@ The detail lives next to the code it describes, so that it stays true:
 | `rtltcp/` | A small `rtl_tcp` client |
 | `output/metrics/` | The Prometheus metrics |
 | `output/lineproto/` | The push of hourly points as InfluxDB line protocol |
-| `reference/decode_cu8.py` | The original decoder, in Python. The Go code is a port of it, and a test checks that they agree |
+| `reference/decode_cu8.py` | The original decoder, in Python. The Go code is a port of it, and a test checks that they agree. It knows only the `41` layout |
 | `docs/fcc/` | Where the FCC documents go (not in git) |
 | `captures/` | Real captures (not in git) |
 
