@@ -16,11 +16,17 @@ func TestClient(t *testing.T) {
 	got := make(chan []byte, 1)
 	go func() {
 		defer server.Close()
-		server.Write([]byte{'R', 'T', 'L', '0', 0, 0, 0, 5, 0, 0, 0, 29})
+		if _, err := server.Write([]byte{'R', 'T', 'L', '0', 0, 0, 0, 5, 0, 0, 0, 29}); err != nil {
+			t.Errorf("greeting: %v", err)
+		}
 		cmds := make([]byte, 20)
-		io.ReadFull(server, cmds)
+		if _, err := io.ReadFull(server, cmds); err != nil {
+			t.Errorf("commands: %v", err)
+		}
 		got <- cmds
-		server.Write(samples)
+		if _, err := server.Write(samples); err != nil {
+			t.Errorf("samples: %v", err)
+		}
 	}()
 
 	c, err := New(client)
@@ -59,7 +65,9 @@ func TestNotRTLTCP(t *testing.T) {
 	defer client.Close()
 	go func() {
 		defer server.Close()
-		server.Write([]byte("HTTP/1.1 400"))
+		if _, err := server.Write([]byte("HTTP/1.1 400")); err != nil {
+			t.Errorf("greeting: %v", err)
+		}
 	}()
 	if _, err := New(client); err == nil {
 		t.Error("accepted a greeting that isn't rtl_tcp's")

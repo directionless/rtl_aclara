@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"runtime"
 	"strings"
@@ -102,7 +103,9 @@ func TestWriteTo(t *testing.T) {
 // but the burst counters already exist at zero.
 func TestEmpty(t *testing.T) {
 	var b strings.Builder
-	New("v0.3.1", "3f2c9a1").WriteTo(&b)
+	if _, err := New("v0.3.1", "3f2c9a1").WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
 	got := b.String()
 	if strings.Contains(got, "aclara_mtu_") || strings.Contains(got, "rtl_aclara_noise_floor_dbfs") || strings.Contains(got, "rtl_aclara_push_") {
 		t.Errorf("unexpected lines:\n%s", got)
@@ -127,13 +130,17 @@ func TestPushActivity(t *testing.T) {
 	r.now = func() time.Time { return at }
 	r.Push(0, true)
 	var b strings.Builder
-	r.WriteTo(&b)
+	if _, err := r.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
 	if strings.Contains(b.String(), `activity="push"`) {
 		t.Errorf("a failed push set the activity:\n%s", b.String())
 	}
 	r.Push(0, false)
 	b.Reset()
-	r.WriteTo(&b)
+	if _, err := r.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(b.String(), `service_last_activity_timestamp_seconds{activity="push"} 1.767323045e+09`) {
 		t.Errorf("an empty successful push didn't set the activity:\n%s", b.String())
 	}
@@ -141,7 +148,7 @@ func TestPushActivity(t *testing.T) {
 
 func TestServeHTTP(t *testing.T) {
 	w := httptest.NewRecorder()
-	filled().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	filled().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
 	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain; version=0.0.4") {
 		t.Errorf("content type %q", ct)
 	}

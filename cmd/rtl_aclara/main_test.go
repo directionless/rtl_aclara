@@ -82,7 +82,7 @@ func TestStreamMatchesFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer fh.Close()
+		t.Cleanup(func() { fh.Close() })
 		readers = append(readers, fh)
 	}
 	var out bytes.Buffer
@@ -100,7 +100,7 @@ func TestStreamMatchesFiles(t *testing.T) {
 // The Go decoder and the Python reference must agree on every capture.
 func TestMatchesPythonReference(t *testing.T) {
 	files := captures(t)
-	py, err := exec.Command("python3", append([]string{"../../reference/decode_cu8.py"}, files...)...).Output()
+	py, err := exec.CommandContext(t.Context(), "python3", append([]string{"../../reference/decode_cu8.py"}, files...)...).Output()
 	if err != nil {
 		t.Skipf("can't run the Python reference: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestStreamMetrics(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer fh.Close()
+		t.Cleanup(func() { fh.Close() })
 		readers = append(readers, fh)
 	}
 	var out bytes.Buffer
@@ -142,7 +142,9 @@ func TestStreamMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	var b strings.Builder
-	d.m.WriteTo(&b)
+	if _, err := d.m.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
 	text := b.String()
 
 	sum := func(prefix string) (total float64) {
@@ -330,7 +332,9 @@ func TestOutputsAreSeparate(t *testing.T) {
 			var l struct {
 				Record string `json:"record"`
 			}
-			json.Unmarshal(sc.Bytes(), &l)
+			if err := json.Unmarshal(sc.Bytes(), &l); err != nil {
+				t.Fatal(err)
+			}
 			n[l.Record]++
 		}
 		return n
@@ -383,7 +387,9 @@ func TestNoOutput(t *testing.T) {
 		}
 	}
 	var b strings.Builder
-	d.m.WriteTo(&b)
+	if _, err := d.m.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
 	if d.frames == 0 || !strings.Contains(b.String(), fmt.Sprintf(`rtl_aclara_bursts_total{result="decoded"} %d`, d.frames)) {
 		t.Errorf("%d frames decoded, metrics:\n%s", d.frames, b.String())
 	}

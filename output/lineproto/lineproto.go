@@ -12,6 +12,7 @@
 package lineproto
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -124,7 +125,13 @@ func (p *Pusher) Flush() error {
 }
 
 func (p *Pusher) post(body string) error {
-	resp, err := p.client.Post(p.url, "text/plain; charset=utf-8", strings.NewReader(body))
+	// The client's timeout bounds the request.
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, p.url, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	resp, err := p.client.Do(req)
 	if err != nil {
 		return err
 	}

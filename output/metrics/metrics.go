@@ -118,7 +118,7 @@ func (r *Registry) Push(sent int, failed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pushing = true
-	r.pushed += uint64(sent)
+	r.pushed += uint64(sent) //nolint:gosec // a count of points, never negative
 	if failed {
 		r.pushFailures++
 	} else {
@@ -301,5 +301,5 @@ func process(start time.Time) []*family {
 // ServeHTTP serves the metrics.
 func (r *Registry) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	r.WriteTo(w)
+	_, _ = r.WriteTo(w) // fails only when the client has stopped reading
 }

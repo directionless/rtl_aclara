@@ -8,6 +8,7 @@
 package rtltcp
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -32,7 +33,8 @@ type Client struct {
 
 // Dial connects to rtl_tcp at addr (host:port).
 func Dial(addr string) (*Client, error) {
-	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	d := net.Dialer{Timeout: 10 * time.Second}
+	conn, err := d.DialContext(context.Background(), "tcp", addr)
 	if err != nil {
 		return nil, err
 	}

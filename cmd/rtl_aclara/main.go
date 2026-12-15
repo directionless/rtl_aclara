@@ -9,6 +9,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -352,8 +353,13 @@ func main() {
 	}
 	flag.Parse()
 	if *showVersion {
-		fmt.Println("rtl_aclara", buildVersion())
+		fmt.Fprintln(os.Stdout, "rtl_aclara", buildVersion())
 		return
+	}
+
+	// rtl_tcp takes both as 32-bit numbers.
+	if *freq > math.MaxUint32 || *rate > math.MaxUint32 {
+		log.Fatalf("-freq and -rate can be at most %d", uint32(math.MaxUint32))
 	}
 
 	d := &decoder{fs: float64(*rate), ids: ids, verbose: *verbose}
@@ -401,14 +407,15 @@ func main() {
 	}
 	log.Printf("rtl_aclara %s", buildVersion())
 	if *metricsAddr != "" {
-		ln, err := net.Listen("tcp", *metricsAddr)
+		ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", *metricsAddr)
 		if err != nil {
 			log.Fatalf("metrics: %v", err)
 		}
 		d.m = metrics.New(buildVersion(), buildRevision())
 		mux := http.NewServeMux()
 		mux.Handle("/metrics", d.m)
-		go func() { log.Fatalf("metrics: %v", http.Serve(ln, mux)) }()
+		srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+		go func() { log.Fatalf("metrics: %v", srv.Serve(ln)) }()
 		log.Printf("serving metrics at http://%s/metrics", ln.Addr())
 	}
 	if d.push != nil {
@@ -422,10 +429,10 @@ func main() {
 		log.Fatal(err)
 	}
 	defer c.Close()
-	if err := c.SetSampleRate(uint32(*rate)); err != nil {
+	if err := c.SetSampleRate(uint32(*rate)); err != nil { //nolint:gosec // range checked after flag.Parse
 		log.Fatal(err)
 	}
-	if err := c.SetFrequency(uint32(*freq)); err != nil {
+	if err := c.SetFrequency(uint32(*freq)); err != nil { //nolint:gosec // range checked after flag.Parse
 		log.Fatal(err)
 	}
 	if *gain == "auto" {
@@ -443,7 +450,7 @@ func main() {
 
 	// rtl_tcp starts streaming at its own settings before ours take
 	// effect. Drop the first half second.
-	if _, err := io.CopyN(io.Discard, c, int64(*rate)); err != nil {
+	if _, err := io.CopyN(io.Discard, c, int64(*rate)); err != nil { //nolint:gosec // range checked after flag.Parse
 		log.Fatalf("reading from rtl_tcp: %v", err)
 	}
 	// The connection ending is an error: exit and let the service manager

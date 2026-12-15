@@ -135,10 +135,11 @@ func (f Frame) Hours(end time.Time) []Hour {
 	reading := f.Reading
 	for k, u := range f.Usage {
 		hours = append(hours, Hour{End: end.Add(-time.Duration(k) * time.Hour), Usage: u, Reading: reading})
-		if uint64(u) > reading {
+		used := uint64(u) //nolint:gosec // usage is decoded from unsigned bit fields, never negative
+		if used > reading {
 			break
 		}
-		reading -= uint64(u)
+		reading -= used
 	}
 	for i, j := 0, len(hours)-1; i < j; i, j = i+1, j-1 {
 		hours[i], hours[j] = hours[j], hours[i]
