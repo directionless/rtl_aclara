@@ -68,14 +68,14 @@ different signal; only the CRC polynomial is the same.
 
 ## Try it
 
-Build (Go 1.23 or later, no other dependencies):
+Build (Go 1.27.5 or later, no other dependencies):
 
 ```bash
-make
+make build
 ```
 
 `go build ./cmd/rtl_aclara` works too. The only difference is how the
-version reads: `make` bakes in what `git describe --tags --always --dirty`
+version reads: `make build` bakes in what `git describe --tags --always --dirty`
 says, and a plain `go build` leaves it to the Go toolchain, which says the
 same in its own form. `make dist` cross-compiles static Linux binaries
 (amd64 and arm64) into `dist/`, the same files as on the releases page.
@@ -353,7 +353,9 @@ The detail lives next to the code it describes, so that it stays true:
 | Path | What |
 |---|---|
 | `cmd/rtl_aclara/` | The program: flags, wiring, output |
-| `Makefile` | `make`, `make test`, `make dist`, `make release-patch` (`-minor`, `-major`): the Go commands, with the version baked in |
+| `Makefile` | `make help` lists the targets: build, the checks, and `make release-patch` (`-minor`, `-major`) |
+| `.githooks/` | The checks that run on commit and push. Turn them on once per clone with `make hooks` |
+| `.github/workflows/test.yml` | Runs the same checks on pushes to main and pull requests |
 | `.github/workflows/release.yml` | Builds and publishes a release when `make release-*` pushes a tag |
 | `demod/` | Samples to bits: burst detection and FSK demodulation |
 | `frame/` | Bits to fields: sync word, CRC, message layout |
@@ -367,8 +369,11 @@ The detail lives next to the code it describes, so that it stays true:
 ## Tests
 
 ```bash
-go test ./...
+make hooks   # once per clone: lint on commit, tests on push
+make check   # everything CI runs
 ```
+
+The linters come from `brew install golangci-lint actionlint zizmor`.
 
 Some tests need real captures and are skipped without them:
 
